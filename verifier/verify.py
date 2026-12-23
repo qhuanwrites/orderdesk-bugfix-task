@@ -495,8 +495,9 @@ def run_frontend(frontend, port):
     try:
         wait_http("http://localhost:4173/", timeout=60)
         code, out = run([node, str(HERE / "frontend_checks.mjs")], cwd=HERE, env=env, timeout=300)
-        print(out.strip(), flush=True)
-        return code == 0, ("" if code == 0 else out.strip()[-500:])
+        if code == 0:
+            print(out.strip(), flush=True)
+        return code == 0, ("" if code == 0 else "frontend E2E failed (details above)")
     except Exception as exc:  # noqa: BLE001
         return False, f"{type(exc).__name__}: {exc}"
     finally:
