@@ -1,0 +1,192 @@
+--- a/backend/src/main/java/com/example/orderdesk/service/OrderService.java
++++ b/backend/src/main/java/com/example/orderdesk/service/OrderService.java
+@@ -6,6 +6,9 @@
+ import com.example.orderdesk.web.dto.CreateOrderRequest;
+ import com.example.orderdesk.web.dto.OrderResponse;
+ import com.example.orderdesk.web.dto.PageResponse;
++import org.springframework.data.domain.Page;
++import org.springframework.data.domain.PageRequest;
++import org.springframework.data.domain.Pageable;
+ import org.springframework.data.domain.Sort;
+ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
+@@ -13,11 +16,14 @@
+ import java.time.Instant;
+ import java.util.LinkedHashMap;
+ import java.util.List;
++import java.util.Locale;
+ import java.util.Map;
+ import java.util.concurrent.atomic.AtomicLong;
+ 
+ @Service
+ public class OrderService {
++
++    private static final int MAX_PAGE_SIZE = 100;
+ 
+     private final OrderRepository orderRepository;
+     private final AtomicLong sequence = new AtomicLong(1025);
+@@ -28,22 +34,34 @@
+ 
+     @Transactional(readOnly = true)
+     public PageResponse<OrderResponse> list(int page, int size, String status) {
+-        Sort sort = Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"));
+-        List<Order> all = orderRepository.findAll(sort);
+-
+-        int from = (page - 1) * size;
+-        int to = Math.min(from + size, all.size());
+-        List<Order> slice = all.subList(from, to);
+-
+-        List<OrderResponse> items = slice.stream().map(OrderResponse::from).toList();
+-        if (status != null && !status.isBlank()) {
+-            items = items.stream()
+-                    .filter(item -> item.status().name().equalsIgnoreCase(status))
+-                    .toList();
++        if (page < 1) {
++            throw new BadRequestException("page must be >= 1");
++        }
++        if (size < 1 || size > MAX_PAGE_SIZE) {
++            throw new BadRequestException("size must be between 1 and " + MAX_PAGE_SIZE);
+         }
+ 
+-        int totalPages = (all.size() + size - 1) / size;
+-        return new PageResponse<>(items, page, size, all.size(), totalPages);
++        OrderStatus filter = parseStatus(status);
++        Sort sort = Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"));
++        Pageable pageable = PageRequest.of(page - 1, size, sort);
++
++        Page<Order> result = filter == null
++                ? orderRepository.findAll(pageable)
++                : orderRepository.findByStatus(filter, pageable);
++
++        List<OrderResponse> items = result.getContent().stream().map(OrderResponse::from).toList();
++        return new PageResponse<>(items, page, size, result.getTotalElements(), result.getTotalPages());
++    }
++
++    private OrderStatus parseStatus(String status) {
++        if (status == null || status.isBlank()) {
++            return null;
++        }
++        try {
++            return OrderStatus.valueOf(status.trim().toUpperCase(Locale.ROOT));
++        } catch (IllegalArgumentException ex) {
++            throw new BadRequestException("Unknown status: " + status);
++        }
+     }
+ 
+     @Transactional(readOnly = true)
+@@ -66,11 +84,14 @@
+ 
+     @Transactional
+     public OrderResponse updateStatus(Long id, OrderStatus status, Long version) {
+-        Order order = orderRepository.findById(id)
+-                .orElseThrow(() -> new OrderNotFoundException(id));
+-        order.setStatus(status);
+-        order.setVersion(order.getVersion() + 1);
+-        return OrderResponse.from(orderRepository.save(order));
++        int updated = orderRepository.compareAndSetStatus(id, status, version);
++        if (updated == 0) {
++            Order current = orderRepository.findById(id)
++                    .orElseThrow(() -> new OrderNotFoundException(id));
++            throw new VersionConflictException(current.getVersion());
++        }
++        return OrderResponse.from(orderRepository.findById(id)
++                .orElseThrow(() -> new OrderNotFoundException(id)));
+     }
+ 
+     @Transactional(readOnly = true)
+--- a/backend/src/main/java/com/example/orderdesk/repository/OrderRepository.java
++++ b/backend/src/main/java/com/example/orderdesk/repository/OrderRepository.java
+@@ -1,7 +1,21 @@
+ package com.example.orderdesk.repository;
+ 
+ import com.example.orderdesk.model.Order;
++import com.example.orderdesk.model.OrderStatus;
++import org.springframework.data.domain.Page;
++import org.springframework.data.domain.Pageable;
+ import org.springframework.data.jpa.repository.JpaRepository;
++import org.springframework.data.jpa.repository.Modifying;
++import org.springframework.data.jpa.repository.Query;
++import org.springframework.data.repository.query.Param;
+ 
+ public interface OrderRepository extends JpaRepository<Order, Long> {
++
++    Page<Order> findByStatus(OrderStatus status, Pageable pageable);
++
++    @Modifying(clearAutomatically = true, flushAutomatically = true)
++    @Query("update Order o set o.status = :status, o.version = o.version + 1 where o.id = :id and o.version = :version")
++    int compareAndSetStatus(@Param("id") Long id,
++                            @Param("status") OrderStatus status,
++                            @Param("version") Long version);
+ }
+--- a/backend/src/main/java/com/example/orderdesk/web/ApiExceptionHandler.java
++++ b/backend/src/main/java/com/example/orderdesk/web/ApiExceptionHandler.java
+@@ -1,6 +1,8 @@
+ package com.example.orderdesk.web;
+ 
++import com.example.orderdesk.service.BadRequestException;
+ import com.example.orderdesk.service.OrderNotFoundException;
++import com.example.orderdesk.service.VersionConflictException;
+ import org.springframework.http.HttpStatus;
+ import org.springframework.http.ResponseEntity;
+ import org.springframework.http.converter.HttpMessageNotReadableException;
+@@ -18,6 +20,20 @@
+     @ExceptionHandler(OrderNotFoundException.class)
+     public ResponseEntity<Map<String, Object>> handleNotFound(OrderNotFoundException ex) {
+         return body(HttpStatus.NOT_FOUND, "NOT_FOUND", ex.getMessage());
++    }
++
++    @ExceptionHandler(BadRequestException.class)
++    public ResponseEntity<Map<String, Object>> handleBadRequest(BadRequestException ex) {
++        return body(HttpStatus.BAD_REQUEST, "BAD_REQUEST", ex.getMessage());
++    }
++
++    @ExceptionHandler(VersionConflictException.class)
++    public ResponseEntity<Map<String, Object>> handleConflict(VersionConflictException ex) {
++        Map<String, Object> payload = new LinkedHashMap<>();
++        payload.put("error", "VERSION_CONFLICT");
++        payload.put("message", ex.getMessage());
++        payload.put("currentVersion", ex.getCurrentVersion());
++        return ResponseEntity.status(HttpStatus.CONFLICT).body(payload);
+     }
+ 
+     @ExceptionHandler(MethodArgumentNotValidException.class)
+--- a/frontend/src/views/OrderList.vue
++++ b/frontend/src/views/OrderList.vue
+@@ -75,7 +75,7 @@
+ const loading = ref(false)
+ const error = ref('')
+ 
+-const totalPages = computed(() => Math.floor(total.value / size.value))
++const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
+ 
+ const pageNumbers = computed(() => {
+   const list = []
+--- /dev/null
++++ b/backend/src/main/java/com/example/orderdesk/service/BadRequestException.java
+@@ -0,0 +1,8 @@
++package com.example.orderdesk.service;
++
++public class BadRequestException extends RuntimeException {
++
++    public BadRequestException(String message) {
++        super(message);
++    }
++}
+--- /dev/null
++++ b/backend/src/main/java/com/example/orderdesk/service/VersionConflictException.java
+@@ -0,0 +1,15 @@
++package com.example.orderdesk.service;
++
++public class VersionConflictException extends RuntimeException {
++
++    private final Long currentVersion;
++
++    public VersionConflictException(Long currentVersion) {
++        super("Order was modified by another request");
++        this.currentVersion = currentVersion;
++    }
++
++    public Long getCurrentVersion() {
++        return currentVersion;
++    }
++}
