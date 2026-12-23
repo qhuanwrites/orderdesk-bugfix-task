@@ -59,6 +59,10 @@ python verify.py --json-out result.json   # 把结果写成 JSON
 4. 更新不存在的订单 → 404
 5. 创建订单 → 201，可读回，`summary.TOTAL` 加 1
 
+## 设计复核
+
+完整的复核清单、覆盖矩阵与复核发现见 [`DESIGN_REVIEW.md`](DESIGN_REVIEW.md)。
+
 ## 设计说明
 
 - **黑盒**：只通过 HTTP 与页面交互，不检查源码，任何正确实现都能通过。
