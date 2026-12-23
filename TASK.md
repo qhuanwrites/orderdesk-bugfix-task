@@ -115,6 +115,8 @@ npm run dev
 
 ## 验收标准
 
+> verifier 的设计复核（复核清单、覆盖矩阵、复核发现）见 `verifier/DESIGN_REVIEW.md`。
+
 `python verifier/verify.py --workspace <workspace 目录>` 全部通过（24/24 = 1 构建 + 17 只读接口 + 1 前端 E2E（内含 6 个子检查）+ 5 并发/回归）：
 
 1. 后端构建通过，启动后 25 条种子数据可读；
