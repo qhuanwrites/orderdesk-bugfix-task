@@ -1,0 +1,10 @@
+{
+  "name": "orderdesk-verifier",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Playwright-based frontend checks for the OrderDesk verifier",
+  "dependencies": {
+    "playwright-core": "^1.49.0"
+  }
+}
